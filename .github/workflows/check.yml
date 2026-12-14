@@ -2,28 +2,35 @@ name: Check & Trigger Build on Release
 
 on:
   schedule:
-    - cron: 2 2 * * *
+    - cron: "2 2 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   update-version:
     runs-on: ubuntu-latest
 
     steps:
-      - name: 拉取代码
+      - name: Checkout
         uses: actions/checkout@v7
 
-      - name: 获取最新 release tag
+      - name: Get latest release tag
         id: get_latest
         run: |
           echo "Fetching latest ZeroTier release..."
-          TAG=$(curl -s https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest \
+          TAG=$(curl -fsSL https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest \
             | jq -r .tag_name)
+          if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
+            echo "Failed to resolve the latest ZeroTier release" >&2
+            exit 1
+          fi
           echo "Latest tag = $TAG"
           VERSION=${TAG#v}
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-      - name: 读取旧版本
+      - name: Read previous version
         id: get_old
         run: |
           if [ -f LAST_VERSION ]; then
@@ -33,27 +40,32 @@ jobs:
           fi
           echo "old_version=$OLD" >> "$GITHUB_OUTPUT"
 
-      - name: 判断是否为新版本
+      - name: Check for new version
         id: version_changed
+        env:
+          OLD_VERSION: ${{ steps.get_old.outputs.old_version }}
+          NEW_VERSION: ${{ steps.get_latest.outputs.version }}
         run: |
-          echo "旧版本: ${{ steps.get_old.outputs.old_version }}，新版本: ${{ steps.get_latest.outputs.version }}"
-          if [ "${{ steps.get_old.outputs.old_version }}" != "${{ steps.get_latest.outputs.version }}" ]; then
+          echo "Previous version: $OLD_VERSION, latest version: $NEW_VERSION"
+          if [ "$OLD_VERSION" != "$NEW_VERSION" ]; then
             echo "changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "changed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: 更新 LAST_VERSION 并提交
+      - name: Update LAST_VERSION
         if: steps.version_changed.outputs.changed == 'true'
+        env:
+          NEW_VERSION: ${{ steps.get_latest.outputs.version }}
         run: |
-          echo "${{ steps.get_latest.outputs.version }}" > LAST_VERSION
-          git config user.name github-actions
-          git config user.email actions@github.com
+          echo "$NEW_VERSION" > LAST_VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add LAST_VERSION
-          git commit -m "Update last ZT version to ${{ steps.get_latest.outputs.version }}"
+          git commit -m "Update last ZT version to $NEW_VERSION"
           git push
 
-      - name: 触发构建工作流
+      - name: Trigger build workflow
         if: steps.version_changed.outputs.changed == 'true'
         uses: peter-evans/repository-dispatch@v4
         with:
