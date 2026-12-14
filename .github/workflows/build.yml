@@ -2,10 +2,16 @@ name: Build & Release APK
 
 on:
   repository_dispatch:
+    types: [trigger-build]
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: ["main"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -30,16 +36,18 @@ jobs:
         run: |
           release=$(curl -fsSL "https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest")
           tag=$(jq -r '.tag_name' <<< "$release")
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "Failed to resolve the latest ZeroTier release" >&2
+            exit 1
+          fi
           version=${tag#v}
           ver=${version//./}
           echo "zt_ref=$tag" >> "$GITHUB_OUTPUT"
-          echo "corever=$ver" >> "$GITHUB_ENV"
           echo "corever=$ver" >> "$GITHUB_OUTPUT"
           cd ZerotierFix/app
-          sed -r -i "s/versionName \"(.*?)\"/versionName \"\1_$ver\"/g" build.gradle
-          cd ../
+          sed -E -i "s/versionName \"([^\"]*)\"/versionName \"\1_$ver\"/g" build.gradle
+          cd ..
           rm -rf externals
-          mkdir externals
 
       - name: Checkout ZeroTierOne
         uses: actions/checkout@v7
@@ -75,7 +83,7 @@ jobs:
             echo "No APK produced by Gradle" >&2
             exit 1
           fi
-          cp "$apk" "ZerotierFix-${{ env.corever }}.apk"
+          cp "$apk" "ZerotierFix-${{ steps.set_corever.outputs.corever }}.apk"
 
       - name: Sign APK
         id: sign_app
@@ -86,10 +94,10 @@ jobs:
           keyStorePassword: ${{ secrets.KEYSTORE_PASSWORD }}
           alias: ${{ secrets.KEYSTORE_ALIAS }}
 
-      - name: Upload apk
+      - name: Upload APK
         uses: actions/upload-artifact@v7
         with:
-          name: ZerotierFix-${{ env.corever }}
+          name: ZerotierFix-${{ steps.set_corever.outputs.corever }}
           path: ${{ steps.sign_app.outputs.signedReleaseFile }}
 
   release:
