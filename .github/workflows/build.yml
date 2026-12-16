@@ -13,6 +13,9 @@ concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  ZT_REPO: zerotier/ZeroTierOne
+
 jobs:
   build:
     name: Build
@@ -33,8 +36,44 @@ jobs:
 
       - name: Change Source
         id: set_corever
+        env:
+          # 与 check.yml 相同的修复：认证后 1000 次/小时，避免共享出口 IP 的 60 次/小时限额
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          release=$(curl -fsSL "https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest")
+          set -euo pipefail
+          api="https://api.github.com/repos/${ZT_REPO}/releases/latest"
+
+          release=""
+          for attempt in 1 2 3; do
+            body=$(mktemp)
+            headers=$(mktemp)
+            code=$(curl -sS -o "$body" -D "$headers" -w '%{http_code}' \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "User-Agent: build-release-workflow" \
+              "$api") || code="000"
+
+            if [ "$code" = "200" ]; then
+              release=$(cat "$body")
+              rm -f "$body" "$headers"
+              break
+            fi
+
+            echo "GitHub API request failed (attempt ${attempt}): HTTP ${code}" >&2
+            echo "--- rate limit headers ---" >&2
+            grep -i '^x-ratelimit-' "$headers" >&2 || true
+            echo "--- response body ---" >&2
+            cat "$body" >&2 || true
+            echo >&2
+            rm -f "$body" "$headers"
+
+            if [ "$code" != "403" ] && [ "$code" != "429" ]; then
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+
           tag=$(jq -r '.tag_name' <<< "$release")
           if [ -z "$tag" ] || [ "$tag" = "null" ]; then
             echo "Failed to resolve the latest ZeroTier release" >&2
