@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  ZT_REPO: zerotier/ZeroTierOne
+
 jobs:
   update-version:
     runs-on: ubuntu-latest
@@ -18,10 +21,49 @@ jobs:
 
       - name: Get latest release tag
         id: get_latest
+        env:
+          # 关键修复：带上 GITHUB_TOKEN 认证（1000 次/小时/仓库），
+          # 未认证请求只有 60 次/小时，且按 runner 出口 IP 计数，
+          # GitHub 托管 runner 的出口 IP 被大量仓库共用，很容易直接 403。
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          echo "Fetching latest ZeroTier release..."
-          TAG=$(curl -fsSL https://api.github.com/repos/zerotier/ZeroTierOne/releases/latest \
-            | jq -r .tag_name)
+          set -euo pipefail
+          api="https://api.github.com/repos/${ZT_REPO}/releases/latest"
+
+          TAG=""
+          for attempt in 1 2 3; do
+            body=$(mktemp)
+            headers=$(mktemp)
+            code=$(curl -sS -o "$body" -D "$headers" -w '%{http_code}' \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -H "User-Agent: check-trigger-build-workflow" \
+              "$api") || code="000"
+
+            if [ "$code" = "200" ]; then
+              TAG=$(jq -r '.tag_name' "$body")
+              rm -f "$body" "$headers"
+              break
+            fi
+
+            # 不再用 curl -f：-f 会丢弃响应体，只留下 "curl: (22)"，
+            # 这里把状态码、限流响应头和响应体都打出来，便于定位。
+            echo "GitHub API request failed (attempt ${attempt}): HTTP ${code}" >&2
+            echo "--- rate limit headers ---" >&2
+            grep -i '^x-ratelimit-' "$headers" >&2 || true
+            echo "--- response body ---" >&2
+            cat "$body" >&2 || true
+            echo >&2
+            rm -f "$body" "$headers"
+
+            # 403 / 429 视为限流，稍等后重试；其它状态码立即失败
+            if [ "$code" != "403" ] && [ "$code" != "429" ]; then
+              exit 1
+            fi
+            sleep $((attempt * 15))
+          done
+
           if [ -z "$TAG" ] || [ "$TAG" = "null" ]; then
             echo "Failed to resolve the latest ZeroTier release" >&2
             exit 1
